@@ -44,6 +44,7 @@ const state = {
   mode: "full", // 'full' | 's1' | 's2' | 's3'
   activeSection: "s1",
   activePassageId: 1,
+  showListeningQuestions: true,
   readingSize: 15.5,
   answers: {}, // key: `${sec}_${num}` -> 'A'|'B'|'C'|'D'
   flags: {},
@@ -653,6 +654,7 @@ function renderExamsDirectory() {
                   ${keyBadge}
                   <span class="badge badge-blue">🎧 Audio MP3</span>
                   ${ex.has_script ? `<span class="badge badge-green">📄 Có Script</span>` : ""}
+                  ${ex.s1_stems ? `<span class="badge badge-blue">💬 ${ex.s1_stems}/50 câu hỏi Nghe</span>` : ""}
                 </div>
                 <div style="font-size:12.8px; color:var(--muted); margin-top:4px">
                   S1 Nghe: <b>${ex.counts.s1}</b> · S2 Ngữ pháp: <b>${ex.counts.s2}</b> · S3 Đọc: <b>${ex.counts.s3}</b> (${ex.counts.passages} bài đọc)
@@ -755,6 +757,25 @@ function setAudioRate(rate) {
   const a = document.getElementById("listeningAudio");
   if (a) a.playbackRate = rate;
 }
+function toggleListeningQuestions() {
+  state.showListeningQuestions = !state.showListeningQuestions;
+  const btn = document.getElementById("toggleListeningQBtn");
+  if (btn) {
+    btn.classList.toggle("btn-primary", state.showListeningQuestions);
+    btn.textContent = state.showListeningQuestions ? "👁 Đang hiện câu hỏi" : "🎧 Ẩn câu hỏi (Thi thật)";
+  }
+  getSectionQuestions("s1").forEach(q => {
+    const card = document.getElementById(`qcard_s1_${q.num}`);
+    if (!card) return;
+    const stemEl = card.querySelector(".q-stem");
+    if (!stemEl) return;
+    if (q.stem && state.showListeningQuestions) {
+      stemEl.textContent = q.stem;
+    } else if (q.stem && !state.showListeningQuestions) {
+      stemEl.innerHTML = `<span style="color:var(--muted); font-size:13.5px">🎧 Chế độ thi thật — Nghe băng đọc câu hỏi và chọn A, B, C hoặc D</span>`;
+    }
+  });
+}
 function openScriptModal() {
   if (!state.exam || !state.exam.has_script) return;
   document.getElementById("scriptModalTitle").textContent = `Script Bài Nghe — ${state.exam.title}`;
@@ -834,7 +855,7 @@ function renderQuestionCard(sec, q) {
     return "";
   }
 
-  // Stem HTML (supports clickable underlined spans in S2 Part B!)
+  // Stem HTML (supports clickable underlined spans in S2 Part B & toggleable Listening stems!)
   let stemHtml = "";
   if (sec === "s2" && q.part === "written_expression" && q.stem_html) {
     // Inject picked class & onclick handlers directly on .u-phrase spans
@@ -842,6 +863,14 @@ function renderQuestionCard(sec, q) {
       const pk = picked === ltr ? " picked" : "";
       return `<span class="u-phrase${pk}" data-opt="${ltr}" onclick="selectOption('${sec}', ${q.num}, '${ltr}')">`;
     });
+  } else if (sec === "s1") {
+    if (q.stem && state.showListeningQuestions) {
+      stemHtml = esc(q.stem);
+    } else if (q.stem && !state.showListeningQuestions) {
+      stemHtml = `<span style="color:var(--muted); font-size:13.5px">🎧 Chế độ thi thật — Nghe băng đọc câu hỏi và chọn A, B, C hoặc D</span>`;
+    } else {
+      stemHtml = `<span style="color:var(--muted); font-size:13.5px">🎧 Nghe băng MP3 đọc câu hỏi và chọn đáp án đúng nhất <span style="opacity:.78">(đề gốc chỉ đọc câu hỏi trên Audio)</span></span>`;
+    }
   } else if (q.stem) {
     stemHtml = esc(q.stem);
   } else {
@@ -940,6 +969,10 @@ function renderExamRoom() {
   // Main Section Content
   let mainPane = "";
   if (sec === "s1") {
+    const stemCount = qs.filter(q => q.stem && q.stem.trim()).length;
+    const partA = qs.filter(q => q.num <= 30);
+    const partB = qs.filter(q => q.num >= 31 && q.num <= 38);
+    const partC = qs.filter(q => q.num >= 39);
     mainPane = `
       <div class="audio-bar">
         <div style="font-weight:700; font-size:14px">🎧 Audio Nghe hiểu</div>
@@ -950,10 +983,29 @@ function renderExamRoom() {
           <button class="btn btn-sm" onclick="setAudioRate(0.85)">0.85x</button>
           <button class="btn btn-sm" onclick="setAudioRate(1.0)">1.0x</button>
           <button class="btn btn-sm" onclick="setAudioRate(1.15)">1.15x</button>
+          ${stemCount > 0 ? `<button id="toggleListeningQBtn" class="btn btn-sm ${state.showListeningQuestions ? "btn-primary" : ""}" onclick="toggleListeningQuestions()" title="Chuyển giữa chế độ hiện câu hỏi để luyện tập và ẩn câu hỏi như thi thật">${state.showListeningQuestions ? "👁 Đang hiện câu hỏi" : "🎧 Ẩn câu hỏi (Thi thật)"}</button>` : ""}
           ${ex.has_script ? `<button class="btn btn-sm btn-primary" onclick="openScriptModal()">📄 Xem Script</button>` : ""}
         </div>
       </div>
-      ${qs.map(q => renderQuestionCard("s1", q)).join("")}
+      <div class="card" style="margin-bottom:14px; background:var(--primary-soft); border-color:var(--primary); font-size:13.8px">
+        <b>Part A — Hội thoại ngắn (Câu 1–30):</b>
+        ${stemCount > 0
+          ? `Đã tích hợp <b>${stemCount}/${qs.length} câu hỏi văn bản</b> từ Script bài nghe (có thể bấm nút <b>"👁 Đang hiện câu hỏi"</b> ở trên để ẩn đi khi muốn mô phỏng thi thật).`
+          : `Trong đề thi TOEFL ITP chuẩn, câu hỏi Phần Nghe chỉ được đọc trực tiếp trong băng <b>Audio MP3</b> (bộ đề gốc này không kèm file Script văn bản). Hãy bật Audio phía trên để nghe câu hỏi và chọn A/B/C/D!`}
+      </div>
+      ${partA.map(q => renderQuestionCard("s1", q)).join("")}
+      ${partB.length ? `
+        <div class="card" style="margin:20px 0 14px; background:var(--warn-soft); border-color:var(--warn); font-size:13.8px">
+          <b>Part B — Hội thoại dài (Câu 31–38):</b> Nghe 2 đoạn hội thoại dài giữa sinh viên/giảng viên và trả lời lần lượt theo thứ tự băng đọc.
+        </div>
+        ${partB.map(q => renderQuestionCard("s1", q)).join("")}
+      ` : ""}
+      ${partC.length ? `
+        <div class="card" style="margin:20px 0 14px; background:var(--success-soft); border-color:var(--success); font-size:13.8px">
+          <b>Part C — Bài giảng học thuật ngắn (Câu 39–50):</b> Nghe 3 bài nói/giảng ngắn trong trường đại học Mỹ và chọn đáp án đúng nhất.
+        </div>
+        ${partC.map(q => renderQuestionCard("s1", q)).join("")}
+      ` : ""}
     `;
   } else if (sec === "s2") {
     const partA = qs.filter(q => q.part !== "written_expression");
