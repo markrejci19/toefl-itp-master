@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TOEFL ITP Master — Tổng hợp Kiến thức & Phòng thi Trực tuyến</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="app-header" id="mainHeader">
+    <div class="brand" onclick="showHome('exams')">
+      <div class="brand-logo">T</div>
+      <div>
+        <div class="brand-title">TOEFL ITP Master</div>
+        <div class="brand-sub">Cẩm nang Kiến thức &amp; 15 Đề thi Trực tuyến</div>
+      </div>
+    </div>
+    <nav class="main-nav">
+      <button class="nav-btn active" id="navKnowledge" onclick="showHome('knowledge')">📚 Tổng hợp Kiến thức</button>
+      <button class="nav-btn" id="navExams" onclick="showHome('exams')">📝 Phòng thi (15 Đề)</button>
+      <button class="icon-btn" id="themeToggle" onclick="toggleTheme()" title="Đổi giao diện Sáng / Tối">🌙</button>
+    </nav>
+  </header>
+
+  <main id="appRoot"></main>
+
+  <div id="scriptModal" class="modal hidden" onclick="if(event.target===this) closeScriptModal()">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="scriptModalTitle">Script Bài Nghe</h3>
+        <button class="btn btn-sm" onclick="closeScriptModal()">✕ Đóng</button>
+      </div>
+      <pre id="scriptModalBody" class="script-body"></pre>
+    </div>
+  </div>
+
+  <script src="data/exams_index.js"></script>
+  <script src="data/knowledge_base.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
