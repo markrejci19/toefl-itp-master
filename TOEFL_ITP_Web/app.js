@@ -25,7 +25,7 @@ function calcScaled(table, correct, gradedTotal, standardTotal) {
 
 // App State
 const state = {
-  view: "knowledge", // 'knowledge' | 'exams' | 'exam_room'
+  view: "knowledge", // 'knowledge' | 'practice10' | 'exams' | 'exam_room'
   knowledgeTab: "overview",
   grammarQuery: "",
   grammarGroup: "Tất cả",
@@ -50,10 +50,31 @@ const state = {
   flags: {},
   submitted: false,
   onlyWrong: false,
+  expandAllExps: false,
+  expandedExps: {},
   timerSec: 0,
   timerPaused: false,
   unlimitedTime: false,
   timerInterval: null,
+
+  // Practice 10 Questions (No Listening) state
+  p10Mode: "mixed", // 'mixed' | 's2_all' | 's2_partA' | 's2_partB' | 's3_passage' | 'wrong_bank'
+  p10Source: "all", // 'all' | examId
+  p10TimeMins: 0,   // 0 = unlimited, 8, 12
+  p10Loading: false,
+  p10Active: false,
+  p10Title: "",
+  p10Questions: [], // [{ idx, examId, examTitle, sec, q, passage }]
+  p10Passage: null, // used for s3_passage split-screen
+  p10Answers: {},   // idx -> 'A'|'B'|'C'|'D'
+  p10Flags: {},
+  p10Submitted: false,
+  p10OnlyWrong: false,
+  p10ExpandAll: false,
+  p10Expanded: {},
+  p10TimerSec: 0,
+  p10TimerPaused: false,
+  p10Unlimited: true,
 };
 
 // Official ETS TOEFL ITP Level 1 -> CEFR & Certificate helper
@@ -90,6 +111,43 @@ function saveHistory(examId, record) {
   localStorage.setItem("toefl_itp_history", JSON.stringify(h));
 }
 
+// Wrong Question Bank (S2 & S3) & Practice 10 History
+function loadWrongBank() {
+  try { return JSON.parse(localStorage.getItem("toefl_wrong_bank") || "{}"); }
+  catch { return {}; }
+}
+function saveWrongBank(bank) {
+  localStorage.setItem("toefl_wrong_bank", JSON.stringify(bank));
+}
+function recordWrongQuestion(examId, sec, num) {
+  if (sec !== "s2" && sec !== "s3") return;
+  const bank = loadWrongBank();
+  const key = `${examId}_${sec}_${num}`;
+  bank[key] = {
+    key, examId, sec, num,
+    count: (bank[key] ? bank[key].count : 0) + 1,
+    ts: Date.now()
+  };
+  saveWrongBank(bank);
+}
+function clearWrongQuestion(examId, sec, num) {
+  const bank = loadWrongBank();
+  const key = `${examId}_${sec}_${num}`;
+  if (bank[key]) {
+    delete bank[key];
+    saveWrongBank(bank);
+  }
+}
+function loadP10History() {
+  try { return JSON.parse(localStorage.getItem("toefl_p10_history") || "[]"); }
+  catch { return []; }
+}
+function saveP10History(rec) {
+  const list = loadP10History();
+  list.unshift(rec);
+  localStorage.setItem("toefl_p10_history", JSON.stringify(list.slice(0, 15)));
+}
+
 function toggleTheme() {
   document.body.classList.toggle("dark");
   const dark = document.body.classList.contains("dark");
@@ -120,9 +178,15 @@ function showHome(tab) {
   if (state.view === "exam_room" && !state.submitted && Object.keys(state.answers).length > 0) {
     if (!confirm("Bạn đang làm bài thi dở dang. Bạn có chắc muốn thoát ra ngoài?")) return;
   }
+  if (state.view === "practice10" && state.p10Active && !state.p10Submitted && Object.keys(state.p10Answers).length > 0) {
+    if (!confirm("Bạn đang làm bài luyện 10 câu dở dang. Bạn có chắc muốn thoát ra ngoài?")) return;
+  }
   stopTimer();
   state.view = tab;
+  if (tab === "practice10") state.p10Active = false;
   document.getElementById("navKnowledge").classList.toggle("active", tab === "knowledge");
+  const navP10 = document.getElementById("navPractice10");
+  if (navP10) navP10.classList.toggle("active", tab === "practice10");
   document.getElementById("navExams").classList.toggle("active", tab === "exams");
   render();
   window.scrollTo({ top: 0, behavior: "instant" });
@@ -142,6 +206,19 @@ function loadExamScript(examMeta, callback) {
   document.body.appendChild(s);
 }
 
+function loadExamScripts(metaList, callback) {
+  let remaining = metaList.length;
+  if (!remaining) { callback([]); return; }
+  const loaded = [];
+  metaList.forEach(m => {
+    loadExamScript(m, (data) => {
+      loaded.push(data);
+      remaining--;
+      if (remaining === 0) callback(loaded);
+    });
+  });
+}
+
 function startExam(examId, mode) {
   const meta = (window.TOEFL_INDEX || []).find(x => x.id === examId);
   if (!meta) return;
@@ -156,6 +233,8 @@ function startExam(examId, mode) {
     state.flags = {};
     state.submitted = false;
     state.onlyWrong = false;
+    state.expandAllExps = false;
+    state.expandedExps = {};
     state.timerPaused = false;
     state.unlimitedTime = false;
 
@@ -164,6 +243,8 @@ function startExam(examId, mode) {
     startTimerLoop();
 
     document.getElementById("navKnowledge").classList.remove("active");
+    const navP10 = document.getElementById("navPractice10");
+    if (navP10) navP10.classList.remove("active");
     document.getElementById("navExams").classList.add("active");
     render();
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -225,6 +306,7 @@ function renderExamTopbarOnly() {
 function render() {
   const root = document.getElementById("appRoot");
   if (state.view === "knowledge") root.innerHTML = renderKnowledgeView();
+  else if (state.view === "practice10") root.innerHTML = renderPractice10View();
   else if (state.view === "exams") root.innerHTML = renderExamsDirectory();
   else root.innerHTML = renderExamRoom();
 }
@@ -395,7 +477,8 @@ function renderKnowledgeView() {
           </table>
         </div>
         <div style="margin-top:16px; display:flex; gap:10px; flex-wrap:wrap;">
-          <button class="btn btn-primary" onclick="setKnowledgeTab('grammar')">📐 Học ngay ${kb.grammar_rules.length} Công thức Ngữ pháp →</button>
+          <button class="btn btn-primary" onclick="showHome('practice10')">⚡ Luyện nhanh 10 câu (Không Listening) →</button>
+          <button class="btn" onclick="setKnowledgeTab('grammar')">📐 Học ngay ${kb.grammar_rules.length} Công thức Ngữ pháp →</button>
           <button class="btn" onclick="setKnowledgeTab('listening')">🎧 Xem mẹo Nghe &amp; 20 Idioms →</button>
           <button class="btn btn-success" onclick="showHome('exams')">📝 Vào Phòng thi 15 Đề ngay →</button>
         </div>
@@ -624,10 +707,11 @@ function renderExamsDirectory() {
         </div>
       </div>
 
-      <div class="subtabs">
+      <div class="subtabs" style="align-items:center;">
         <button class="subtab ${state.examFilter === "all" ? "active" : ""}" onclick="state.examFilter='all'; render();">Tất cả (${exams.length} đề)</button>
         <button class="subtab ${state.examFilter === "full_keys" ? "active" : ""}" onclick="state.examFilter='full_keys'; render();">✅ Đầy đủ đáp án chấm tự động (${fullKeyCount} đề)</button>
         <button class="subtab ${state.examFilter === "script" ? "active" : ""}" onclick="state.examFilter='script'; render();">📄 Có Script bài nghe (${scriptCount} đề)</button>
+        <button class="btn btn-primary btn-sm" style="margin-left:auto" onclick="showHome('practice10')">⚡ Luyện nhanh 10 câu (Không Listening)</button>
       </div>
 
       <div class="grid-3">
@@ -635,7 +719,8 @@ function renderExamsDirectory() {
           const kc = ex.key_counts.total;
           const totalQ = ex.counts.s1 + ex.counts.s2 + ex.counts.s3;
           let keyBadge = `<span class="badge badge-warn">Chế độ tự luyện (chưa có đáp án PDF)</span>`;
-          if (kc >= 115) keyBadge = `<span class="badge badge-green">✅ Tự chấm chuẩn (${kc}/${totalQ} câu)</span>`;
+          if (kc >= totalQ) keyBadge = `<span class="badge badge-green">✅ Đủ đáp án &amp; Giải thích (${kc}/${totalQ})</span>`;
+          else if (kc >= 115) keyBadge = `<span class="badge badge-green">✅ Tự chấm chuẩn (${kc}/${totalQ} câu)</span>`;
           else if (kc > 0) keyBadge = `<span class="badge badge-blue">✔ Có đáp án một phần (${kc}/${totalQ} câu)</span>`;
 
           const rec = hist[ex.id] && hist[ex.id][0];
@@ -665,7 +750,8 @@ function renderExamsDirectory() {
                 <button class="btn btn-primary btn-full" onclick="startExam('${ex.id}', 'full')">🚀 Thi Full Test (115 phút)</button>
                 <button class="btn btn-sm" onclick="startExam('${ex.id}', 's1')">🎧 S1 Nghe (35p)</button>
                 <button class="btn btn-sm" onclick="startExam('${ex.id}', 's2')">📐 S2 Ngữ pháp (25p)</button>
-                <button class="btn btn-sm btn-full" onclick="startExam('${ex.id}', 's3')">📖 S3 Đọc hiểu (55p)</button>
+                <button class="btn btn-sm" onclick="startExam('${ex.id}', 's3')">📖 S3 Đọc hiểu (55p)</button>
+                <button class="btn btn-sm" onclick="startPractice10FromExam('${ex.id}')">⚡ Luyện nhanh 10 câu</button>
               </div>
             </div>
           `;
@@ -823,7 +909,20 @@ function submitExam(auto = false) {
     if (!confirm(msg)) return;
   }
   state.submitted = true;
+  state.expandedExps = {};
+  state.expandAllExps = false;
   stopTimer();
+
+  // Save wrong S2/S3 questions into the Wrong Question Bank for later 10-question review
+  getActiveSections().forEach(s => {
+    if (s !== "s2" && s !== "s3") return;
+    getSectionQuestions(s).forEach(q => {
+      if (!q.answer) return;
+      const pick = state.answers[`${s}_${q.num}`];
+      if (pick !== q.answer) recordWrongQuestion(state.exam.id, s, q.num);
+      else clearWrongQuestion(state.exam.id, s, q.num);
+    });
+  });
 
   const sc = computeScores();
   const now = new Date();
@@ -841,11 +940,118 @@ function submitExam(auto = false) {
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
+// ===================== DETAILED EXPLANATION RENDERER =====================
+function formatExpText(str) {
+  return esc(str)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\n/g, "<br>");
+}
+
+function formatOptionsAnalysisHtml(text, correctAns, pickedAns) {
+  if (!text) return "";
+  // Split cleanly on "|" or newline or before "(A)"/"(B)"/"(C)"/"(D)"
+  let parts = text.split(/\s*\|\s*|\n+/).map(s => s.trim()).filter(Boolean);
+  if (parts.length <= 1) {
+    parts = text.split(/(?=(?:^|\s)(?:\(?[A-D]\)|[A-D]\s*(?:đúng|sai|:|-)))/).map(s => s.trim()).filter(Boolean);
+  }
+  return parts.map(p => {
+    let style = "";
+    const m = p.match(/^(?:[-•*]\s*)?(?:\*\*)?\(?([A-D])\)?/);
+    if (m) {
+      const ltr = m[1];
+      if (ltr === correctAns) style = "color:var(--success); font-weight:700;";
+      else if (pickedAns && ltr === pickedAns && ltr !== correctAns) style = "color:var(--danger); font-weight:700;";
+    }
+    return `<div class="exp-opt-line" style="${style}">• ${formatExpText(p.replace(/^[-•*]\s*/, ""))}</div>`;
+  }).join("");
+}
+
+function renderDetailedExplanation(q, picked, isOpen, toggleOnclick) {
+  const hasKey = Boolean(q.answer);
+  if (!hasKey) {
+    return `<div style="margin-top:8px; font-size:12.5px; color:var(--muted)">ℹ️ Câu này chưa có đáp án tự động trong tệp gốc.</div>`;
+  }
+  const isRight = picked === q.answer;
+  const statusHtml = isRight
+    ? `<span style="font-size:13.2px; color:var(--success); font-weight:700">✅ Chính xác! Đáp án (${q.answer})</span>`
+    : `<span style="font-size:13.2px; color:var(--danger); font-weight:700">❌ ${picked ? `Bạn chọn (${picked})` : "Bỏ trống"} · Đáp án đúng: (${q.answer})</span>`;
+
+  const exp = q.exp;
+  if (!exp) {
+    return `<div class="exp-toggle-row">${statusHtml}</div>`;
+  }
+
+  const toggleBtn = `
+    <button class="btn btn-sm" onclick="${toggleOnclick}">
+      ${isOpen ? "▲ Ẩn giải thích" : "📖 Xem giải thích chi tiết"}
+    </button>
+  `;
+
+  if (!isOpen) {
+    return `<div class="exp-toggle-row">${statusHtml}${toggleBtn}</div>`;
+  }
+
+  return `
+    <div class="exp-toggle-row">${statusHtml}${toggleBtn}</div>
+    <div class="exp-box ${isRight ? "exp-correct" : "exp-wrong"}">
+      <div class="exp-head">
+        <div class="exp-title">${isRight ? "💡 Giải thích chi tiết cách làm &amp; Ngữ pháp" : "🚨 Phân tích lỗi sai — Cách làm &amp; Ngữ pháp chi tiết"}</div>
+        ${exp.topic ? `<span class="badge badge-blue">🏷️ ${esc(exp.topic)}</span>` : ""}
+      </div>
+      ${exp.correction ? `<div class="exp-correction">✏️ Cách sửa chuẩn: ${formatExpText(exp.correction)}</div>` : ""}
+      <div class="exp-grid">
+        ${exp.strategy ? `
+          <div class="exp-row">
+            <div class="exp-label">🧭 Cách làm từng bước</div>
+            <div>${formatExpText(exp.strategy)}</div>
+          </div>
+        ` : ""}
+        ${exp.grammar ? `
+          <div class="exp-row exp-grammar">
+            <div class="exp-label">📐 Ngữ pháp trọng tâm &amp; Dẫn chứng</div>
+            <div>${formatExpText(exp.grammar)}</div>
+          </div>
+        ` : ""}
+        ${exp.options_analysis ? `
+          <div class="exp-row exp-opts">
+            <div class="exp-label">🔍 Phân tích từng phương án (A / B / C / D)</div>
+            <div>${formatOptionsAnalysisHtml(exp.options_analysis, q.answer, picked)}</div>
+          </div>
+        ` : ""}
+        ${exp.translation ? `
+          <div class="exp-row exp-trans">
+            <div class="exp-label">🌐 Dịch nghĩa hoàn chỉnh</div>
+            <div>${formatExpText(exp.translation)}</div>
+          </div>
+        ` : ""}
+      </div>
+    </div>
+  `;
+}
+
+function toggleExamExp(key, isWrong) {
+  const cur = isExamExpOpen(key, isWrong);
+  state.expandedExps[key] = !cur;
+  render();
+}
+function isExamExpOpen(key, isWrong) {
+  if (typeof state.expandedExps[key] === "boolean") return state.expandedExps[key];
+  if (state.expandAllExps) return true;
+  return Boolean(isWrong);
+}
+function toggleAllExamExps() {
+  state.expandAllExps = !state.expandAllExps;
+  state.expandedExps = {};
+  render();
+}
+
 function renderQuestionCard(sec, q) {
   const key = `${sec}_${q.num}`;
   const picked = state.answers[key] || "";
   const flagged = !!state.flags[key];
   const hasKey = Boolean(q.answer);
+  const isWrong = state.submitted && hasKey && picked !== q.answer;
   let cardCls = "q-card";
   if (state.submitted && hasKey) {
     cardCls += (picked === q.answer) ? " correct" : " wrong";
@@ -858,10 +1064,15 @@ function renderQuestionCard(sec, q) {
   // Stem HTML (supports clickable underlined spans in S2 Part B & toggleable Listening stems!)
   let stemHtml = "";
   if (sec === "s2" && q.part === "written_expression" && q.stem_html) {
-    // Inject picked class & onclick handlers directly on .u-phrase spans
     stemHtml = q.stem_html.replace(/<span class="u-phrase" data-opt="([A-D])">/g, (_, ltr) => {
-      const pk = picked === ltr ? " picked" : "";
-      return `<span class="u-phrase${pk}" data-opt="${ltr}" onclick="selectOption('${sec}', ${q.num}, '${ltr}')">`;
+      let extra = "";
+      if (state.submitted && hasKey) {
+        if (ltr === q.answer) extra = " u-correct";
+        else if (ltr === picked) extra = " u-wrong";
+      } else if (picked === ltr) {
+        extra = " picked";
+      }
+      return `<span class="u-phrase${extra}" data-opt="${ltr}" onclick="selectOption('${sec}', ${q.num}, '${ltr}')">`;
     });
   } else if (sec === "s1") {
     if (q.stem && state.showListeningQuestions) {
@@ -898,13 +1109,8 @@ function renderQuestionCard(sec, q) {
 
   let feedback = "";
   if (state.submitted) {
-    if (hasKey) {
-      feedback = picked === q.answer
-        ? `<div style="margin-top:8px; font-size:13px; color:var(--success); font-weight:700">✅ Chính xác! Đáp án (${q.answer})</div>`
-        : `<div style="margin-top:8px; font-size:13px; color:var(--danger); font-weight:700">❌ ${picked ? `Bạn chọn (${picked})` : "Bỏ trống"} · Đáp án đúng: (${q.answer})</div>`;
-    } else {
-      feedback = `<div style="margin-top:8px; font-size:12.5px; color:var(--muted)">ℹ️ Câu này chưa có đáp án tự động trong tệp gốc.</div>`;
-    }
+    const open = isExamExpOpen(key, isWrong);
+    feedback = renderDetailedExplanation(q, picked, open, `toggleExamExp('${key}', ${isWrong})`);
   }
 
   return `
@@ -958,6 +1164,9 @@ function renderExamRoom() {
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button class="btn btn-sm" onclick="state.onlyWrong=!state.onlyWrong; render();">
             ${state.onlyWrong ? "👁 Hiện tất cả câu" : "🔍 Chỉ xem câu làm sai"}
+          </button>
+          <button class="btn btn-sm" onclick="toggleAllExamExps()">
+            ${state.expandAllExps ? "📕 Chỉ mở giải thích câu sai" : "📖 Mở tất cả giải thích"}
           </button>
           <button class="btn btn-primary btn-sm" onclick="startExam('${ex.id}', '${state.mode}')">↺ Thi lại đề này</button>
           <button class="btn btn-sm" onclick="showHome('exams')">← Chọn đề khác</button>
@@ -1103,6 +1312,600 @@ function renderExamRoom() {
         <div style="margin-top:14px; font-size:12px; color:var(--muted); display:grid; gap:4px;">
           <div>🟦 Đã chọn · 🟨 Đặt cờ xem lại (🚩)</div>
           ${state.submitted ? `<div>🟩 Đúng · 🟥 Sai / Bỏ trống</div>` : ""}
+        </div>
+      </aside>
+    </div>
+  `;
+}
+
+// ===================== 4. PRACTICE 10 QUESTIONS (NO LISTENING) =====================
+function shuffleArr(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+const P10_MODES = [
+  { id: "mixed", title: "🎯 Tổng hợp S2 + S3 (10 câu)", desc: "6 câu Ngữ pháp (3 Part A + 3 Part B) + 4 câu Đọc hiểu (1 bài đọc) — không có Listening." },
+  { id: "s2_all", title: "📐 Ngữ pháp S2 — Tổng hợp (10 câu)", desc: "4 câu điền vào chỗ trống (Part A) + 6 câu tìm lỗi sai gạch chân (Part B)." },
+  { id: "s2_partA", title: "✏️ S2 Part A — Điền vào chỗ trống (10 câu)", desc: "Chuyên sâu cấu trúc câu: Chủ ngữ, Động từ, Mệnh đề, Rút gọn, Đảo ngữ..." },
+  { id: "s2_partB", title: "🔎 S2 Part B — Tìm lỗi sai gạch chân (10 câu)", desc: "Chuyên sâu tìm lỗi ngữ pháp trong 4 cụm gạch chân + hướng dẫn sửa chi tiết." },
+  { id: "s3_passage", title: "📖 Đọc hiểu S3 — 1 Bài đọc (10 câu)", desc: "Chia đôi màn hình: 1 bài đọc học thuật chuẩn ETS kèm 10 câu hỏi bám sát văn bản." },
+  { id: "wrong_bank", title: "🔥 Ôn lại câu từng làm sai (tối đa 10 câu)", desc: "Tự động tổng hợp các câu S2 & S3 bạn từng chọn sai để luyện lại đến khi thuộc." }
+];
+
+function startPractice10FromExam(examId) {
+  stopTimer();
+  state.view = "practice10";
+  state.p10Mode = "mixed";
+  state.p10Source = examId;
+  document.getElementById("navKnowledge").classList.remove("active");
+  const navP10 = document.getElementById("navPractice10");
+  if (navP10) navP10.classList.add("active");
+  document.getElementById("navExams").classList.remove("active");
+  startPractice10();
+}
+
+function startPractice10() {
+  const exams = window.TOEFL_INDEX || [];
+  if (!exams.length) return;
+
+  let targetMetas = [];
+  if (state.p10Mode === "wrong_bank") {
+    const bank = loadWrongBank();
+    const items = Object.values(bank).sort((a, b) => (b.count - a.count) || (b.ts - a.ts)).slice(0, 10);
+    if (!items.length) {
+      alert("Kho câu làm sai đang trống! Hãy luyện trước 1 bộ 10 câu bất kỳ — mọi câu làm sai sẽ tự động được lưu lại tại đây.");
+      return;
+    }
+    const eids = [...new Set(items.map(x => x.examId))];
+    targetMetas = exams.filter(m => eids.includes(m.id));
+  } else if (state.p10Source === "all") {
+    const pickCnt = state.p10Mode === "s3_passage" ? 1 : 3;
+    targetMetas = shuffleArr(exams).slice(0, pickCnt);
+  } else {
+    const found = exams.find(m => m.id === state.p10Source);
+    if (!found) return;
+    targetMetas = [found];
+  }
+
+  state.p10Loading = true;
+  render();
+
+  loadExamScripts(targetMetas, (loadedExams) => {
+    state.p10Loading = false;
+    buildPractice10Session(loadedExams);
+  });
+}
+
+function buildPractice10Session(loadedExams) {
+  const mode = state.p10Mode;
+  let picked = []; // { examId, examTitle, sec, q, passage }
+  let splitPassage = null;
+
+  if (mode === "wrong_bank") {
+    const bank = loadWrongBank();
+    const items = Object.values(bank).sort((a, b) => (b.count - a.count) || (b.ts - a.ts)).slice(0, 10);
+    const byId = {};
+    loadedExams.forEach(ex => { byId[ex.id] = ex; });
+    items.forEach(it => {
+      const ex = byId[it.examId];
+      if (!ex) return;
+      if (it.sec === "s2") {
+        const q = (ex.section2 || []).find(x => x.num === it.num);
+        if (q) picked.push({ examId: ex.id, examTitle: ex.title, sec: "s2", q, passage: null });
+      } else if (it.sec === "s3") {
+        const q = (ex.section3.questions || []).find(x => x.num === it.num);
+        const p = q ? (ex.section3.passages || []).find(pp => pp.id === q.passage_id) : null;
+        if (q) picked.push({ examId: ex.id, examTitle: ex.title, sec: "s3", q, passage: p });
+      }
+    });
+  } else if (mode === "s3_passage") {
+    // Pick a passage with >= 10 questions if available, else the largest passage
+    const allPassageGroups = [];
+    loadedExams.forEach(ex => {
+      (ex.section3.passages || []).forEach(p => {
+        const pqs = (ex.section3.questions || []).filter(q => q.passage_id === p.id);
+        if (pqs.length >= 4) allPassageGroups.push({ ex, p, pqs });
+      });
+    });
+    const bigOnes = allPassageGroups.filter(g => g.pqs.length >= 10);
+    const chosen = shuffleArr(bigOnes.length ? bigOnes : allPassageGroups)[0];
+    if (chosen) {
+      splitPassage = { examTitle: chosen.ex.title, ...chosen.p };
+      chosen.pqs.slice(0, 10).forEach(q => {
+        picked.push({ examId: chosen.ex.id, examTitle: chosen.ex.title, sec: "s3", q, passage: chosen.p });
+      });
+    }
+  } else {
+    const poolA = [], poolB = [];
+    loadedExams.forEach(ex => {
+      (ex.section2 || []).forEach(q => {
+        const item = { examId: ex.id, examTitle: ex.title, sec: "s2", q, passage: null };
+        if (q.part === "written_expression") poolB.push(item);
+        else poolA.push(item);
+      });
+    });
+
+    if (mode === "s2_partA") {
+      picked = shuffleArr(poolA).slice(0, 10);
+    } else if (mode === "s2_partB") {
+      picked = shuffleArr(poolB).slice(0, 10);
+    } else if (mode === "s2_all") {
+      const a = shuffleArr(poolA).slice(0, 4);
+      const b = shuffleArr(poolB).slice(0, 10 - a.length);
+      picked = [...a, ...b];
+    } else {
+      // mixed: 3 Part A + 3 Part B + 4 S3 from ONE single passage
+      const a = shuffleArr(poolA).slice(0, 3);
+      const b = shuffleArr(poolB).slice(0, 3);
+      const pGroups = [];
+      loadedExams.forEach(ex => {
+        (ex.section3.passages || []).forEach(p => {
+          const pqs = (ex.section3.questions || []).filter(q => q.passage_id === p.id);
+          if (pqs.length >= 4) pGroups.push({ ex, p, pqs });
+        });
+      });
+      const chosen = shuffleArr(pGroups)[0];
+      const rQs = chosen ? chosen.pqs.slice(0, 4).map(q => ({
+        examId: chosen.ex.id, examTitle: chosen.ex.title, sec: "s3", q, passage: chosen.p
+      })) : [];
+      picked = [...a, ...b, ...rQs];
+      // Top up to 10 if needed
+      if (picked.length < 10) {
+        const used = new Set(picked.map(x => `${x.examId}_${x.sec}_${x.q.num}`));
+        const extra = shuffleArr([...poolA, ...poolB]).filter(x => !used.has(`${x.examId}_${x.sec}_${x.q.num}`));
+        picked = [...picked, ...extra.slice(0, 10 - picked.length)];
+      }
+    }
+  }
+
+  if (!picked.length) {
+    alert("Không tìm thấy đủ câu hỏi phù hợp. Hãy thử chọn nguồn 'Tất cả 15 đề'.");
+    render();
+    return;
+  }
+
+  stopTimer();
+  const modeMeta = P10_MODES.find(m => m.id === mode);
+  state.p10Active = true;
+  state.p10Title = modeMeta ? modeMeta.title : "Luyện đề 10 câu";
+  state.p10Questions = picked.map((it, idx) => ({ ...it, idx: idx + 1 }));
+  state.p10Passage = splitPassage;
+  state.p10Answers = {};
+  state.p10Flags = {};
+  state.p10Submitted = false;
+  state.p10OnlyWrong = false;
+  state.p10ExpandAll = false;
+  state.p10Expanded = {};
+  state.p10Unlimited = !state.p10TimeMins;
+  state.p10TimerSec = (state.p10TimeMins || 0) * 60;
+  state.p10TimerPaused = false;
+
+  if (!state.p10Unlimited) startP10TimerLoop();
+  render();
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+function startP10TimerLoop() {
+  stopTimer();
+  state.timerInterval = setInterval(() => {
+    if (state.p10Submitted || state.p10TimerPaused || state.p10Unlimited) return;
+    if (state.p10TimerSec > 0) {
+      state.p10TimerSec--;
+      const el = document.getElementById("p10TimerDisplay");
+      if (el) {
+        el.textContent = formatTime(state.p10TimerSec);
+        el.parentElement.classList.toggle("urgent", state.p10TimerSec <= 60);
+      }
+      if (state.p10TimerSec === 0) {
+        alert("Hết thời gian luyện 10 câu! Hệ thống tự động nộp bài và mở giải thích chi tiết.");
+        submitPractice10(true);
+      }
+    }
+  }, 1000);
+}
+
+function selectP10Option(idx, letter) {
+  if (state.p10Submitted) return;
+  state.p10Answers[idx] = letter;
+  const card = document.getElementById(`p10card_${idx}`);
+  if (card) {
+    card.querySelectorAll(".opt-btn").forEach(btn => {
+      btn.classList.toggle("selected", btn.dataset.opt === letter);
+    });
+    card.querySelectorAll(".u-phrase").forEach(sp => {
+      sp.classList.toggle("picked", sp.dataset.opt === letter);
+    });
+  }
+  const dot = document.getElementById(`p10dot_${idx}`);
+  if (dot) dot.classList.add("done");
+  const done = Object.keys(state.p10Answers).length;
+  const el = document.getElementById("p10ProgressText");
+  if (el) el.textContent = `${done}/${state.p10Questions.length} đã chọn`;
+}
+
+function toggleP10Flag(idx) {
+  state.p10Flags[idx] = !state.p10Flags[idx];
+  const btn = document.getElementById(`p10flag_${idx}`);
+  if (btn) btn.classList.toggle("flagged", !!state.p10Flags[idx]);
+  const dot = document.getElementById(`p10dot_${idx}`);
+  if (dot) dot.classList.toggle("flagged", !!state.p10Flags[idx]);
+}
+
+function isP10ExpOpen(idx, isWrong) {
+  if (typeof state.p10Expanded[idx] === "boolean") return state.p10Expanded[idx];
+  if (state.p10ExpandAll) return true;
+  return Boolean(isWrong);
+}
+function toggleP10Exp(idx, isWrong) {
+  state.p10Expanded[idx] = !isP10ExpOpen(idx, isWrong);
+  render();
+}
+function toggleAllP10Exps() {
+  state.p10ExpandAll = !state.p10ExpandAll;
+  state.p10Expanded = {};
+  render();
+}
+
+function submitPractice10(auto = false) {
+  const total = state.p10Questions.length;
+  const done = Object.keys(state.p10Answers).length;
+  if (!auto && done < total) {
+    if (!confirm(`Bạn mới chọn ${done}/${total} câu. Bạn có chắc muốn nộp bài để chấm điểm và xem giải thích chi tiết?`)) return;
+  }
+  state.p10Submitted = true;
+  state.p10Expanded = {};
+  state.p10ExpandAll = false;
+  stopTimer();
+
+  let correct = 0;
+  state.p10Questions.forEach(item => {
+    const pick = state.p10Answers[item.idx];
+    if (item.q.answer && pick === item.q.answer) {
+      correct++;
+      clearWrongQuestion(item.examId, item.sec, item.q.num);
+    } else if (item.q.answer) {
+      recordWrongQuestion(item.examId, item.sec, item.q.num);
+    }
+  });
+
+  const now = new Date();
+  const dateStr = `${now.getDate()}/${now.getMonth() + 1} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  saveP10History({ modeLabel: state.p10Title, correct, total, date: dateStr });
+
+  render();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function resetSamePractice10() {
+  state.p10Answers = {};
+  state.p10Flags = {};
+  state.p10Submitted = false;
+  state.p10OnlyWrong = false;
+  state.p10ExpandAll = false;
+  state.p10Expanded = {};
+  state.p10Unlimited = !state.p10TimeMins;
+  state.p10TimerSec = (state.p10TimeMins || 0) * 60;
+  state.p10TimerPaused = false;
+  if (!state.p10Unlimited) startP10TimerLoop();
+  render();
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+function renderP10QuestionCard(item, showInlinePassage) {
+  const { idx, examTitle, sec, q, passage } = item;
+  const picked = state.p10Answers[idx] || "";
+  const flagged = !!state.p10Flags[idx];
+  const hasKey = Boolean(q.answer);
+  const isWrong = state.p10Submitted && hasKey && picked !== q.answer;
+
+  if (state.p10Submitted && state.p10OnlyWrong && hasKey && picked === q.answer) {
+    return "";
+  }
+
+  let cardCls = "q-card";
+  if (state.p10Submitted && hasKey) {
+    cardCls += (picked === q.answer) ? " correct" : " wrong";
+  }
+
+  let stemHtml = "";
+  if (sec === "s2" && q.part === "written_expression" && q.stem_html) {
+    stemHtml = q.stem_html.replace(/<span class="u-phrase" data-opt="([A-D])">/g, (_, ltr) => {
+      let extra = "";
+      if (state.p10Submitted && hasKey) {
+        if (ltr === q.answer) extra = " u-correct";
+        else if (ltr === picked) extra = " u-wrong";
+      } else if (picked === ltr) {
+        extra = " picked";
+      }
+      return `<span class="u-phrase${extra}" data-opt="${ltr}" onclick="selectP10Option(${idx}, '${ltr}')">`;
+    });
+  } else {
+    stemHtml = esc(q.stem || "");
+  }
+
+  const inline4 = (sec === "s2" && q.part === "written_expression");
+  const optsHtml = ["A", "B", "C", "D"].map(ltr => {
+    const txt = q.options[ltr] || `(${ltr})`;
+    let cls = "opt-btn";
+    if (!state.p10Submitted && picked === ltr) cls += " selected";
+    if (state.p10Submitted && hasKey) {
+      if (ltr === q.answer) cls += " ans-correct";
+      else if (ltr === picked) cls += " ans-wrong";
+    } else if (state.p10Submitted && picked === ltr) {
+      cls += " selected";
+    }
+    return `
+      <button class="${cls}" data-opt="${ltr}" onclick="selectP10Option(${idx}, '${ltr}')">
+        <span class="opt-letter">${ltr}</span>
+        <span>${esc(txt)}</span>
+      </button>
+    `;
+  }).join("");
+
+  const secBadge = sec === "s2"
+    ? (q.part === "written_expression" ? "🔎 S2 Part B (Tìm lỗi sai)" : "✏️ S2 Part A (Điền từ)")
+    : "📖 S3 Đọc hiểu";
+
+  let passageHtml = "";
+  if (showInlinePassage && passage) {
+    passageHtml = `
+      <details class="inline-passage-box" style="margin-bottom:10px">
+        <summary>📖 Mở bài đọc tham khảo — ${esc(passage.title)} (${esc(examTitle)})</summary>
+        <div class="inline-passage-body">${esc(passage.text)}</div>
+      </details>
+    `;
+  }
+
+  let feedback = "";
+  if (state.p10Submitted) {
+    const open = isP10ExpOpen(idx, isWrong);
+    feedback = renderDetailedExplanation(q, picked, open, `toggleP10Exp(${idx}, ${isWrong})`);
+  }
+
+  return `
+    <div class="${cardCls}" id="p10card_${idx}">
+      <div class="q-source-tag">${secBadge} · ${esc(examTitle)} · Câu gốc #${q.num}</div>
+      ${passageHtml}
+      <div class="q-head">
+        <span class="q-num">${idx}</span>
+        <div class="q-stem">${stemHtml}</div>
+        <button class="flag-btn ${flagged ? "flagged" : ""}" id="p10flag_${idx}" onclick="toggleP10Flag(${idx})" title="Đánh dấu xem lại">🚩</button>
+      </div>
+      <div class="opt-list ${inline4 ? "inline-4" : ""}">${optsHtml}</div>
+      ${feedback}
+    </div>
+  `;
+}
+
+function renderPractice10View() {
+  const exams = window.TOEFL_INDEX || [];
+  const wrongBankCount = Object.keys(loadWrongBank()).length;
+  const p10Hist = loadP10History();
+
+  if (!state.p10Active) {
+    const totalNonListening = exams.reduce((s, e) => s + (e.counts.s2 || 0) + (e.counts.s3 || 0), 0);
+    return `
+      <div class="container">
+        <div class="hero">
+          <div>
+            <h1>⚡ Luyện Đề Nhanh 10 Câu (Không Có Listening)</h1>
+            <p>Tập trung 100% vào <b>Ngữ pháp (Section 2)</b> &amp; <b>Đọc hiểu (Section 3)</b> từ 15 bộ đề thi thật. Làm xong <b>tự động mở giải thích siêu chi tiết cách làm, công thức ngữ pháp, lỗi sửa và phân tích từng đáp án</b> cho mọi câu làm sai!</p>
+          </div>
+          <div class="hero-stats">
+            <div class="stat-pill"><strong>${totalNonListening}</strong><span>Câu S2 &amp; S3</span></div>
+            <div class="stat-pill"><strong>${wrongBankCount}</strong><span>Câu lưu ôn sai</span></div>
+            <div class="stat-pill"><strong>${p10Hist.length}</strong><span>Lượt đã luyện</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 4px">1. Chọn chế độ luyện 10 câu (Không Listening)</h3>
+          <div style="font-size:13.3px; color:var(--muted)">Mỗi bộ luyện gồm đúng 10 câu hỏi chất lượng cao, có đầy đủ đáp án chuẩn và giải thích chi tiết từng câu.</div>
+
+          <div class="p10-mode-grid">
+            ${P10_MODES.map(m => {
+              const extraBadge = m.id === "wrong_bank"
+                ? ` <span class="badge ${wrongBankCount ? "badge-red" : "badge-blue"}">${wrongBankCount} câu</span>`
+                : "";
+              return `
+                <button class="p10-mode-card ${state.p10Mode === m.id ? "active" : ""}" onclick="state.p10Mode='${m.id}'; render();">
+                  <div class="p10-mode-title">${m.title}${extraBadge}</div>
+                  <div class="p10-mode-desc">${m.desc}</div>
+                </button>
+              `;
+            }).join("")}
+          </div>
+
+          <div class="p10-controls-row">
+            ${state.p10Mode !== "wrong_bank" ? `
+              <div class="p10-field">
+                <label for="p10SourceSel">2. Nguồn bộ đề</label>
+                <select id="p10SourceSel" class="p10-select" onchange="state.p10Source=this.value;">
+                  <option value="all" ${state.p10Source === "all" ? "selected" : ""}>🎲 Ngẫu nhiên từ tất cả 15 đề</option>
+                  ${exams.map(ex => `<option value="${ex.id}" ${state.p10Source === ex.id ? "selected" : ""}>${esc(ex.title)} (S2: ${ex.counts.s2} · S3: ${ex.counts.s3})</option>`).join("")}
+                </select>
+              </div>
+            ` : ""}
+            <div class="p10-field">
+              <label for="p10TimeSel">3. Đồng hồ làm bài</label>
+              <select id="p10TimeSel" class="p10-select" onchange="state.p10TimeMins=Number(this.value);">
+                <option value="0" ${state.p10TimeMins === 0 ? "selected" : ""}>∞ Không giới hạn (Thoải mái học)</option>
+                <option value="8" ${state.p10TimeMins === 8 ? "selected" : ""}>⏱ 8 phút (Áp lực tốc độ S2)</option>
+                <option value="12" ${state.p10TimeMins === 12 ? "selected" : ""}>⏱ 12 phút (Chuẩn S2 + S3)</option>
+              </select>
+            </div>
+            <button class="btn btn-primary" style="padding:11px 22px; font-size:15px" onclick="startPractice10()" ${state.p10Loading ? "disabled" : ""}>
+              ${state.p10Loading ? "⏳ Đang tải đề..." : "🚀 Bắt đầu luyện 10 câu ngay"}
+            </button>
+          </div>
+        </div>
+
+        ${p10Hist.length ? `
+          <div class="card" style="margin-top:18px">
+            <h3 style="margin:0 0 10px">📊 Lịch sử luyện nhanh gần đây</h3>
+            <div style="display:grid; gap:7px;">
+              ${p10Hist.slice(0, 6).map(h => {
+                const pct = Math.round((h.correct / Math.max(1, h.total)) * 100);
+                const cls = pct >= 80 ? "badge-green" : (pct >= 50 ? "badge-warn" : "badge-red");
+                return `
+                  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 12px; background:var(--surface-2); border-radius:9px; font-size:13.5px;">
+                    <strong>${esc(h.modeLabel)}</strong>
+                    <div style="display:flex; gap:10px; align-items:center;">
+                      <span class="badge ${cls}">${h.correct}/${h.total} đúng (${pct}%)</span>
+                      <span style="color:var(--muted); font-size:12.5px">${esc(h.date)}</span>
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }
+
+  // Active Practice 10 Session View
+  const qs = state.p10Questions;
+  const doneCnt = Object.keys(state.p10Answers).length;
+  let correctCnt = 0, wrongCnt = 0;
+  if (state.p10Submitted) {
+    qs.forEach(it => {
+      const p = state.p10Answers[it.idx];
+      if (it.q.answer && p === it.q.answer) correctCnt++;
+      else if (it.q.answer) wrongCnt++;
+    });
+  }
+
+  let resultBanner = "";
+  if (state.p10Submitted) {
+    const pct = Math.round((correctCnt / Math.max(1, qs.length)) * 100);
+    resultBanner = `
+      <div class="result-banner">
+        <div>
+          <div style="font-size:12.5px; text-transform:uppercase; letter-spacing:1px; opacity:.85">KẾT QUẢ LUYỆN NHANH · ${esc(state.p10Title)}</div>
+          <div class="score-big">${correctCnt} / ${qs.length} <span style="font-size:22px; opacity:.9">(${pct}%)</span></div>
+          <div class="score-sub">
+            ${wrongCnt > 0
+              ? `🚨 Có <strong>${wrongCnt} câu làm sai/bỏ trống</strong> — đã TỰ ĐỘNG MỞ giải thích chi tiết cách làm &amp; ngữ pháp ngay bên dưới!`
+              : "🎉 Xuất sắc! Bạn trả lời đúng 100% — bạn vẫn có thể bấm mở giải thích ở từng câu để củng cố kiến thức."}
+          </div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          ${wrongCnt > 0 ? `
+            <button class="btn btn-sm" onclick="state.p10OnlyWrong=!state.p10OnlyWrong; render();">
+              ${state.p10OnlyWrong ? "👁 Hiện tất cả 10 câu" : `🔍 Chỉ xem câu làm sai (${wrongCnt})`}
+            </button>
+          ` : ""}
+          <button class="btn btn-sm" onclick="toggleAllP10Exps()">
+            ${state.p10ExpandAll ? "📕 Chỉ mở giải thích câu sai" : "📖 Mở tất cả giải thích"}
+          </button>
+          <button class="btn btn-primary btn-sm" onclick="startPractice10()">🎲 Bộ 10 câu mới</button>
+          <button class="btn btn-sm" onclick="resetSamePractice10()">↺ Làm lại bộ này</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // Main Question Area
+  let mainHtml = "";
+  if (state.p10Mode === "s3_passage" && state.p10Passage) {
+    mainHtml = `
+      <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:10px;">
+        <button class="btn btn-sm" onclick="state.readingSize=Math.max(13, state.readingSize-1); render();">A-</button>
+        <button class="btn btn-sm" onclick="state.readingSize=Math.min(21, state.readingSize+1); render();">A+</button>
+      </div>
+      <div class="reading-split" style="--reading-size:${state.readingSize}px">
+        <div class="passage-pane">
+          <div class="badge badge-blue" style="margin-bottom:8px">${esc(state.p10Passage.examTitle)}</div>
+          <h3 style="margin:0 0 12px; color:var(--primary)">${esc(state.p10Passage.title)}</h3>
+          <div class="passage-text">${esc(state.p10Passage.text)}</div>
+        </div>
+        <div class="reading-qs-pane">
+          ${qs.map(it => renderP10QuestionCard(it, false)).join("")}
+        </div>
+      </div>
+    `;
+  } else if (state.p10Mode === "mixed") {
+    const s2Items = qs.filter(it => it.sec === "s2");
+    const s3Items = qs.filter(it => it.sec === "s3");
+    const sharedP = s3Items[0] && s3Items[0].passage;
+    mainHtml = `
+      ${s2Items.length ? `
+        <div class="card" style="margin-bottom:14px; background:var(--primary-soft); border-color:var(--primary)">
+          <b>📐 Phần Ngữ pháp (S2 — ${s2Items.length} câu):</b> Câu Part A chọn đáp án điền vào chỗ trống; Câu Part B bấm trực tiếp vào từ gạch chân <u>(A)(B)(C)(D)</u> bị sai ngữ pháp.
+        </div>
+        ${s2Items.map(it => renderP10QuestionCard(it, false)).join("")}
+      ` : ""}
+      ${s3Items.length ? `
+        <div class="card" style="margin:20px 0 12px; background:var(--success-soft); border-color:var(--success)">
+          <b>📖 Phần Đọc hiểu (S3 — ${s3Items.length} câu):</b> Đọc đoạn văn ngay bên dưới rồi trả lời các câu hỏi kèm theo.
+        </div>
+        ${sharedP ? `
+          <details class="inline-passage-box" open>
+            <summary>📖 Bài đọc: ${esc(sharedP.title)} (${esc(s3Items[0].examTitle)}) — bấm để thu gọn/mở rộng</summary>
+            <div class="inline-passage-body">${esc(sharedP.text)}</div>
+          </details>
+        ` : ""}
+        ${s3Items.map(it => renderP10QuestionCard(it, false)).join("")}
+      ` : ""}
+    `;
+  } else {
+    mainHtml = qs.map(it => renderP10QuestionCard(it, it.sec === "s3")).join("");
+  }
+
+  const dotsHtml = qs.map(it => {
+    const picked = state.p10Answers[it.idx];
+    const flagged = state.p10Flags[it.idx];
+    let cls = "q-dot";
+    if (state.p10Submitted && it.q.answer) {
+      cls += (picked === it.q.answer) ? " ok" : " bad";
+    } else if (picked) {
+      cls += " done";
+    }
+    if (flagged) cls += " flagged";
+    return `<button class="${cls}" id="p10dot_${it.idx}" onclick="const e=document.getElementById('p10card_${it.idx}'); if(e) e.scrollIntoView({behavior:'smooth', block:'center'});">${it.idx}</button>`;
+  }).join("");
+
+  return `
+    <div class="exam-topbar">
+      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <button class="btn btn-sm" onclick="if(state.p10Submitted || !Object.keys(state.p10Answers).length || confirm('Thoát về chọn chế độ luyện 10 câu?')){ stopTimer(); state.p10Active=false; render(); }">← Chọn chế độ</button>
+        <strong style="font-size:15.5px">${esc(state.p10Title)}</strong>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span id="p10ProgressText" style="font-size:13px; font-weight:700; color:var(--muted)">${doneCnt}/${qs.length} đã chọn</span>
+        <div class="timer-box ${!state.p10Unlimited && state.p10TimerSec <= 60 ? "urgent" : ""}">
+          ⏱ <span id="p10TimerDisplay">${state.p10Unlimited ? "∞ Tự luyện" : formatTime(state.p10TimerSec)}</span>
+        </div>
+        ${!state.p10Submitted
+          ? `<button class="btn btn-success" onclick="submitPractice10(false)">✔ Nộp bài &amp; Xem giải thích</button>`
+          : `<button class="btn btn-primary btn-sm" onclick="startPractice10()">🎲 Bộ 10 câu mới</button>`}
+      </div>
+    </div>
+
+    <div class="exam-layout">
+      <div>
+        ${resultBanner}
+        ${mainHtml}
+        ${!state.p10Submitted ? `
+          <div style="margin-top:16px; text-align:center;">
+            <button class="btn btn-success" style="padding:12px 28px; font-size:15.5px" onclick="submitPractice10(false)">✔ Nộp bài &amp; Giải thích chi tiết từng câu sai</button>
+          </div>
+        ` : ""}
+      </div>
+      <aside class="nav-sidebar">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong style="font-size:14px">Bộ ${qs.length} câu (Không Listening)</strong>
+        </div>
+        <div class="q-grid">${dotsHtml}</div>
+        <div style="margin-top:14px; font-size:12px; color:var(--muted); display:grid; gap:4px;">
+          <div>🟦 Đã chọn · 🟨 Đặt cờ (🚩)</div>
+          ${state.p10Submitted ? `<div>🟩 Đúng (${correctCnt}) · 🟥 Sai (${wrongCnt})</div>` : ""}
         </div>
       </aside>
     </div>

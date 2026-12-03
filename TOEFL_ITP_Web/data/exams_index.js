@@ -11,10 +11,10 @@ window.TOEFL_INDEX = [
       "passages": 5
     },
     "key_counts": {
-      "s1": 49,
-      "s2": 0,
-      "s3": 39,
-      "total": 88
+      "s1": 50,
+      "s2": 40,
+      "s3": 49,
+      "total": 139
     },
     "file": "data/exam_2002_01.js",
     "s1_stems": 50
@@ -31,10 +31,10 @@ window.TOEFL_INDEX = [
       "passages": 5
     },
     "key_counts": {
-      "s1": 0,
-      "s2": 0,
+      "s1": 50,
+      "s2": 38,
       "s3": 50,
-      "total": 50
+      "total": 138
     },
     "file": "data/exam_2002_05.js",
     "s1_stems": 19
@@ -51,13 +51,13 @@ window.TOEFL_INDEX = [
       "passages": 5
     },
     "key_counts": {
-      "s1": 0,
-      "s2": 0,
-      "s3": 30,
-      "total": 30
+      "s1": 50,
+      "s2": 40,
+      "s3": 50,
+      "total": 140
     },
     "file": "data/exam_2002_08.js",
-    "s1_stems": 0
+    "s1_stems": 50
   },
   {
     "id": "2002_09",
@@ -71,10 +71,10 @@ window.TOEFL_INDEX = [
       "passages": 5
     },
     "key_counts": {
-      "s1": 0,
-      "s2": 0,
-      "s3": 0,
-      "total": 0
+      "s1": 50,
+      "s2": 30,
+      "s3": 50,
+      "total": 130
     },
     "file": "data/exam_2002_09.js",
     "s1_stems": 46
@@ -91,13 +91,13 @@ window.TOEFL_INDEX = [
       "passages": 4
     },
     "key_counts": {
-      "s1": 48,
+      "s1": 50,
       "s2": 38,
       "s3": 41,
-      "total": 127
+      "total": 129
     },
     "file": "data/exam_2002_10.js",
-    "s1_stems": 0
+    "s1_stems": 2
   },
   {
     "id": "2003_01",
@@ -211,10 +211,10 @@ window.TOEFL_INDEX = [
       "passages": 5
     },
     "key_counts": {
-      "s1": 49,
+      "s1": 50,
       "s2": 39,
-      "s3": 45,
-      "total": 133
+      "s3": 50,
+      "total": 139
     },
     "file": "data/exam_2004_08.js",
     "s1_stems": 45
@@ -251,13 +251,13 @@ window.TOEFL_INDEX = [
       "passages": 5
     },
     "key_counts": {
-      "s1": 0,
-      "s2": 0,
-      "s3": 0,
-      "total": 0
+      "s1": 50,
+      "s2": 40,
+      "s3": 50,
+      "total": 140
     },
     "file": "data/exam_2005_01.js",
-    "s1_stems": 0
+    "s1_stems": 50
   },
   {
     "id": "2005_05",
@@ -271,13 +271,13 @@ window.TOEFL_INDEX = [
       "passages": 5
     },
     "key_counts": {
-      "s1": 0,
-      "s2": 0,
-      "s3": 0,
-      "total": 0
+      "s1": 50,
+      "s2": 40,
+      "s3": 46,
+      "total": 136
     },
     "file": "data/exam_2005_05.js",
-    "s1_stems": 0
+    "s1_stems": 50
   },
   {
     "id": "2005_08",
@@ -291,12 +291,12 @@ window.TOEFL_INDEX = [
       "passages": 5
     },
     "key_counts": {
-      "s1": 0,
-      "s2": 0,
-      "s3": 0,
-      "total": 0
+      "s1": 50,
+      "s2": 40,
+      "s3": 49,
+      "total": 139
     },
     "file": "data/exam_2005_08.js",
-    "s1_stems": 0
+    "s1_stems": 50
   }
 ];
